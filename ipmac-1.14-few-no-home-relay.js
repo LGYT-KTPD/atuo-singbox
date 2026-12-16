@@ -4,7 +4,7 @@
 // 保留 UDP/QUIC，不屏蔽 UDP 443
 // 吸收 alpha.33/34：route-options + udp_connect + resolve + endpoint_independent_nat
 
-console.log('🚀 开始生成 no-home 配置（2026-07-15 RealIP DNS-v2 alpha44 长期版）')
+console.log('🚀 开始生成 no-home relay-v2 配置（2026-07-15 RealIP DNS-v2 alpha44 长期版）')
 
 let { type, name, includeUnsupportedProxy, url } = $arguments
 type = /^1$|col|组合/i.test(type) ? 'collection' : 'subscription'
@@ -845,17 +845,17 @@ let proxies = url
 proxies = proxies.map(enhanceProxyOutbound)
 
 // 固定美国出口备用线路：德国 AKKO -> 洛杉矶 DMIT（手动选择）
-// 仅匹配已注入的独立 VLESS 节点；不依赖订阅节点名称，不写入密钥。
+// 按用户确认的节点标签精确匹配；不写入密钥。
 const relayTag = '🇺🇸 US-DMIT-via-DE'
-const relayIP = '38.59.227.174'
-const exitIP = '69.63.208.61'
-const findRelayCandidates = server => proxies.filter(p =>
-  p?.type === 'vless' && p.server === server && !p.detour &&
+const relayName = 'HKVPS'
+const exitName = 'US-VPS'
+const findRelayCandidates = tag => proxies.filter(p =>
+  p?.type === 'vless' && p.tag === tag && !p.detour &&
   typeof p.tag === 'string' && p.tag &&
   p.tls?.enabled === true && p.tls?.reality?.enabled === true
 )
-const relayCandidates = findRelayCandidates(relayIP)
-const exitCandidates = findRelayCandidates(exitIP)
+const relayCandidates = findRelayCandidates(relayName)
+const exitCandidates = findRelayCandidates(exitName)
 
 if (proxies.some(p => p?.tag === relayTag)) {
   console.log('⚠️ 订阅已有同名中转节点，本次不自动生成：' + relayTag)
@@ -888,7 +888,7 @@ config.outbounds = config.outbounds.filter(o => {
   if (!o?.tag) return true
   if (o.tag === 'Proxy') return true
   if (o.tag === 'direct') return true
-  if (o.tag === relayTag && o.server === exitIP && o.detour) return false
+  if (o.tag === relayTag && o.detour) return false
   return !proxyTags.includes(o.tag)
 })
 
@@ -915,7 +915,7 @@ proxyGroup.outbounds = dedupe([
   'direct'
 ])
 
-proxyGroup.default = proxyTags[0] || 'direct'
+proxyGroup.default = proxyTags.includes(exitName) ? exitName : (proxyTags[0] || 'direct')
 
 // 确保 direct 存在
 if (!config.outbounds.some(o => o?.tag === 'direct')) {
@@ -950,6 +950,23 @@ if (fakeipDns) {
 
 ensureProxyServerDirectRules(proxies)
 
+// relay-v2：去除重复规则，确保无条件 Proxy 兜底永远位于最后。
+function uniqueRules(rules) {
+  const seen = new Set()
+  return rules.filter(rule => {
+    const key = JSON.stringify(rule)
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+}
+config.dns.rules = uniqueRules(config.dns.rules)
+config.route.rules = uniqueRules(config.route.rules)
+const isProxyFallback = r => r?.outbound === 'Proxy' && Object.keys(r).length === 1
+config.route.rules = config.route.rules.filter(r => !isProxyFallback(r))
+config.route.rules.push({ outbound: 'Proxy' })
+
+
 
 // alpha44 最终校验
 if (config.experimental?.clash_api?.external_ui_download_detour !== undefined) {
@@ -980,4 +997,4 @@ if (config.route?.rules?.some(r => r?.protocol === 'quic' || (Array.isArray(r?.p
 
 $content = JSON.stringify(config, null, 2)
 
-console.log('✅ 完成 no-home 配置生成（2026-07-15 RealIP DNS-v2 alpha44 长期版）')
+console.log('✅ 完成 no-home relay-v2 配置生成（2026-07-15 RealIP DNS-v2 alpha44 长期版）')
