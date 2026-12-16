@@ -1,5 +1,13 @@
-// Windows SFW sing-box 1.14.0-alpha.44：自建节点少节点 no-home
-// alpha44：使用 http_clients / default_http_client，并吸收 PK alpha40-42 稳定优化
+// Windows SFW · sing-box 1.14 系列 RealIP Few · 不回家版
+// 维护版本：2026-12-16（DNS 重叠清理与路由顺序修复）
+// 适配基线：1.14.0-alpha.44；本次不迁移到 1.15.x
+// 功能：RealIP / DNS Hijack / Sniff / Reverse Mapping / HTTP Client v2 / DNS 分流
+// 保留：微信进程与域名 Direct、微信 IPv6 限制、Microsoft Store Direct、UDP/QUIC
+// 修复：移除被完全覆盖的微信 DNS 规则；调整 DNS Hijack、STUN/TURN、route-options 顺序
+// 说明：保留 resolve 作为未提前终结的连接的兜底解析，不强制所有目标提前解析
+// 节点：JS 动态注入、代理服务器 IPv4 /32 直连防回环
+// 不回家：不引入 WireGuard / home-dns，保留独立 No Home 架构
+// 上线前：用当前客户端生成完整 JSON 后执行 sing-box check 与实际联网测试
 
 log('🚀 开始')
 
@@ -403,7 +411,7 @@ proxyGroup.outbounds = [
   'direct'
 ]
 
-// 关键修复：Windows 自建节点 no-home 默认必须走第一个代理节点，不能默认 direct
+// Windows Few 默认选择第一个代理节点，避免默认直连
 proxyGroup.default = proxyTags[0] || 'direct'
 
 config.outbounds = config.outbounds.filter(o => o?.tag !== 'auto')
@@ -438,9 +446,9 @@ if (proxyDns && proxyDns.detour !== 'Proxy') {
   throw new Error(`DNS 服务器 ${proxyDns.tag} 必须 detour 到 Proxy`)
 }
 
-const localDns = config.dns?.servers?.find(s => s?.tag === 'local')
+const localDns = config.dns?.servers?.find(s => s?.tag === 'local-dns')
 if (!localDns) {
-  throw new Error('缺少 local DNS，route.default_domain_resolver 会失效')
+  throw new Error('缺少 local-dns，route.default_domain_resolver 会失效')
 }
 
 ensureSelfBuiltServerDirectRule(proxies)
@@ -466,10 +474,54 @@ if (config.experimental?.clash_api?.external_ui_http_client !== undefined) {
   throw new Error('当前 Windows SFW 客户端不支持 experimental.clash_api.external_ui_http_client')
 }
 
+
+// 最终规则整理：在 JS 动态注入完成后再处理，确保生成产物不重叠且顺序稳定。
+function finalizeWindowsFewRules() {
+  const dnsRules = []
+  for (const rule of config.dns.rules || []) {
+    if (dnsRules.some(previous => JSON.stringify(previous) === JSON.stringify(rule))) continue
+    const suffix = Array.isArray(rule.domain_suffix) ? rule.domain_suffix : null
+    const covered = suffix && suffix.length > 0 && dnsRules.some(previous =>
+      previous.action === rule.action && previous.server === rule.server &&
+      Array.isArray(previous.domain_suffix) &&
+      suffix.every(domain => previous.domain_suffix.includes(domain))
+    )
+    if (!covered) dnsRules.push(rule)
+  }
+  config.dns.rules = dnsRules
+
+  const prefix = []
+  const stunRules = []
+  const regular = []
+  const resolves = []
+  const seen = new Set()
+  for (const rule of config.route.rules || []) {
+    const signature = JSON.stringify(rule)
+    if (seen.has(signature)) continue
+    seen.add(signature)
+    const action = rule.action
+    if (action === 'resolve') resolves.push(rule)
+    else if (action === 'sniff' || action === 'hijack-dns' || action === 'route-options') prefix.push(rule)
+    else if (action === 'reject' && /stun|turn|dtls/i.test(signature)) stunRules.push(rule)
+    else regular.push(rule)
+  }
+  // 全局 IPv6 条件规则与微信进程 IPv6 拦截是两种不同规则，必须都保留。
+  const ipv6 = regular.filter(rule =>
+    rule.type === 'logical' && rule.mode === 'and' &&
+    Array.isArray(rule.rules) && rule.rules.some(inner => inner.ip_version === 6)
+  )
+  const rest = regular.filter(rule => !ipv6.includes(rule))
+  const priority = { sniff: 0, 'hijack-dns': 1, 'route-options': 2 }
+  prefix.sort((a, b) => priority[a.action] - priority[b.action])
+  config.route.rules = [...ipv6, ...prefix, ...stunRules, ...rest, ...resolves]
+}
+
+finalizeWindowsFewRules()
+
 $content = JSON.stringify(config, null, 2)
 
 function log(v) {
-  console.log(`[📦 Windows SFW 1.14-alpha44 final 自建节点 no-home 脚本] ${v}`)
+  console.log(`[📦 Windows SFW 1.14 Few no-home · 2026-12-16 修复版] ${v}`)
 }
 
 log('✅ 完成')
