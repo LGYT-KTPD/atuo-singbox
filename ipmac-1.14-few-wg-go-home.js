@@ -1,11 +1,14 @@
-// iPhone / Mac sing-box 1.14.0-alpha.44：WireGuard endpoint 回家
-// 2026-07-15 RealIP DNS-v2 alpha44 长期版
-// 无 FakeIP + DNS Hijack + Sniff + Apple Direct + 微信 Direct
-// 保留 UDP/QUIC，不屏蔽 UDP 443
-// 吸收 alpha.33/34：route-options + udp_connect + resolve + endpoint_independent_nat
-// WG 回家：保留 home-dns / wg-home / 192.168.1.0/24 回家路由
+// iPhone / Mac · sing-box 1.14 系列 RealIP Few · WireGuard 回家版
+// 维护版本：2026-12-16（规则去重与顺序修复版）
+// 适配基线：原 1.14.0-alpha.44 配置；本次未迁移至 1.15.x
+// 功能：RealIP（无 FakeIP）/ DNS Hijack / Sniff / DNS Reverse Mapping / HTTP Client v2
+// 分流：Apple Direct / 微信 Direct / 国内直连 / 国外代理；保留 UDP/QUIC，不全局禁用 UDP 443
+// 修复：避免 IPv6 条件拒绝与 DNS 分流重复；调整 STUN/TURN、route-options、resolve 的规则位置
+// 保留：endpoint_independent_nat、代理服务器 IP 直连保护、远程规则集与动态节点注入
+// 回家：WireGuard endpoint (wg-home) / home-dns / 192.168.1.0/24；密钥等通过环境变量配置
+// 注意：这是配置生成脚本；上线前需检查生成后的完整 JSON 与实际联网行为
 
-console.log('🚀 开始生成 WireGuard 回家配置（2026-07-15 RealIP DNS-v2 alpha44 长期版）')
+console.log('🚀 开始生成 WireGuard 回家配置（2026-12-16 RealIP Few 规则修复版）')
 
 let { type, name, includeUnsupportedProxy, url } = $arguments
 type = /^1$|col|组合/i.test(type) ? 'collection' : 'subscription'
@@ -139,54 +142,8 @@ function applyAlpha44PkStableOptimizations() {
     return rs
   })
 
-  config.route.rules = config.route.rules.filter(r =>
-    !isUnconditionalIpv6Reject(r) &&
-    !isManagedStunReject(r) &&
-    r?.action !== 'route-options' &&
-    r?.action !== 'resolve'
-  )
-
-  config.route.rules.unshift({
-    type: 'logical',
-    mode: 'and',
-    rules: [
-      { ip_version: 6 },
-      { default_interface_address: '2000::/3', invert: true }
-    ],
-    action: 'reject'
-  })
-
-  const finalOnly = config.route.rules.filter(r =>
-    r && typeof r === 'object' && Object.keys(r).length === 1 && r.outbound
-  )
-  config.route.rules = config.route.rules.filter(r =>
-    !(r && typeof r === 'object' && Object.keys(r).length === 1 && r.outbound)
-  )
-
-  config.route.rules.push(
-    {
-      protocol: ['stun', 'dtls'],
-      action: 'reject'
-    },
-    {
-      type: 'logical',
-      mode: 'or',
-      rules: [
-        { network: 'udp', port: [3478, 5349, 5350, 19302, 10000] },
-        { domain_regex: '^stun\\..+' },
-        { domain_keyword: ['stun', 'turn', 'httpdns'] },
-        { protocol: 'stun' }
-      ],
-      action: 'reject'
-    },
-    {
-      action: 'route-options',
-      udp_disable_domain_unmapping: true,
-      udp_connect: true
-    },
-    { action: 'resolve' },
-    ...finalOnly
-  )
+  // Route rules are assembled once below, after nodes and platform-specific routes are available.
+  // Do not inject IPv6/STUN/route-options/resolve at this early stage.
 
   config.inbounds = (config.inbounds || []).map(i => {
     if (i?.type !== 'tun') return i
@@ -901,7 +858,8 @@ config.route.rules = [
 ]
 
 // 插入 WG 回家路由
-config.route.rules.splice(3, 0, {
+const homeRouteInsertion = config.route.rules.findIndex(r => r?.action === 'hijack-dns')
+config.route.rules.splice(homeRouteInsertion >= 0 ? homeRouteInsertion + 1 : 3, 0, {
   ip_cidr: homeCIDRs,
   outbound: 'wg-home'
 })
@@ -1031,7 +989,7 @@ if (!wgRoute) {
 ensureProxyServerDirectRules(proxies)
 
 
-// alpha44 最终校验
+// 1.14 规则修复版最终校验
 if (config.experimental?.clash_api?.external_ui_download_detour !== undefined) {
   throw new Error('Apple 配置不应包含 external_ui_download_detour')
 }
@@ -1039,7 +997,7 @@ if (config.experimental?.clash_api?.external_ui_http_client !== undefined) {
   throw new Error('Apple 客户端不支持 external_ui_http_client')
 }
 if (config.route?.rule_set?.some(rs => rs?.download_detour !== undefined)) {
-  throw new Error('alpha44 配置不应包含 rule_set.download_detour')
+  throw new Error('1.14 修复版配置不应包含 rule_set.download_detour')
 }
 if (config.route?.rule_set?.some(rs => rs?.type === 'remote' && rs?.http_client !== 'proxy')) {
   throw new Error('远程 rule-set 必须使用 http_client=proxy')
@@ -1058,6 +1016,69 @@ if (config.route?.rules?.some(r => r?.protocol === 'quic' || (Array.isArray(r?.p
   throw new Error('本配置保留 UDP/QUIC，不应加入 QUIC Drop')
 }
 
+// Final normalization: eliminate exact DNS duplicates and place non-terminal route actions
+// before outbound decisions. Preserve all specialized DNS / WG / Apple / WeChat rules.
+function finalizeManagedRules() {
+  const seenDns = new Set()
+  config.dns.rules = config.dns.rules.filter(r => {
+    const key = JSON.stringify(r)
+    if (seenDns.has(key)) return false
+    seenDns.add(key)
+    return true
+  })
+
+  const retained = []
+  let ipv6 = null
+  let options = null
+  let resolve = null
+  const stun = []
+  const seenStun = new Set()
+
+  for (const r of config.route.rules) {
+    // Both the template and JS contain the same conditional IPv6 guard.
+    if (r?.action === 'reject' && r?.type === 'logical' && r?.mode === 'and' &&
+        Array.isArray(r.rules) && r.rules.some(x => x?.ip_version === 6) &&
+        r.rules.some(x => x?.default_interface_address === '2000::/3' && x?.invert === true)) {
+      if (!ipv6) ipv6 = r
+      continue
+    }
+    if (r?.action === 'route-options') {
+      if (!options) options = r
+      continue
+    }
+    if (r?.action === 'resolve') {
+      if (!resolve) resolve = r
+      continue
+    }
+    if (isStunRejectRule(r)) {
+      const key = JSON.stringify(r)
+      if (!seenStun.has(key)) { seenStun.add(key); stun.push(r) }
+      continue
+    }
+    // route.final = Proxy is already defined. An unconditional outbound here
+    // would swallow later route-options/resolve and make them unreachable.
+    if (Object.keys(r).length === 1 && r?.outbound === 'Proxy') continue
+    retained.push(r)
+  }
+
+  // Keep proxy-server /32 direct pinning first, followed by the IPv6 guard.
+  const pinned = []
+  while (retained.length && retained[0]?.outbound === 'direct' &&
+         typeof retained[0]?.ip_cidr === 'string' && retained[0].ip_cidr.endsWith('/32')) {
+    pinned.push(retained.shift())
+  }
+  if (ipv6) retained.unshift(ipv6)
+  // Sniff and DNS hijack must come before protocol-specific STUN detection.
+  const dnsPos = retained.findIndex(r => r?.action === 'hijack-dns')
+  const insertAt = dnsPos >= 0 ? dnsPos + 1 : (ipv6 ? 1 : 0)
+  retained.splice(insertAt, 0, ...(options ? [options] : []), ...stun)
+  // Resolve only unmatched connections after domain/IP routing rules.
+  if (resolve) retained.push(resolve)
+  config.route.rules = [...pinned, ...retained]
+}
+
+finalizeManagedRules()
+
 $content = JSON.stringify(config, null, 2)
 
-console.log('✅ 完成 WireGuard 回家配置（2026-07-15 RealIP DNS-v2 alpha44 长期版）')
+console.log('✅ 完成 WireGuard 回家配置（2026-12-16 RealIP Few 规则修复版）')
