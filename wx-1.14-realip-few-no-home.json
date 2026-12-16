@@ -161,21 +161,6 @@
         "rule_set": "geosite-geolocation-!cn",
         "action": "route",
         "server": "proxy-dns"
-      },
-      {
-        "domain_suffix": [
-          "weixin.qq.com",
-          "wx.qq.com",
-          "wechat.com",
-          "qpic.cn",
-          "qlogo.cn",
-          "gtimg.com",
-          "tenpay.com",
-          "url.cn",
-          "weiyun.com"
-        ],
-        "action": "route",
-        "server": "local-dns"
       }
     ],
     "reverse_mapping": true,
@@ -246,6 +231,68 @@
         "action": "reject"
       },
       {
+        "inbound": [
+          "tun-in",
+          "mixed-in"
+        ],
+        "action": "sniff"
+      },
+      {
+        "type": "logical",
+        "mode": "or",
+        "rules": [
+          {
+            "port": 53
+          },
+          {
+            "protocol": "dns"
+          }
+        ],
+        "action": "hijack-dns"
+      },
+      {
+        "action": "route-options",
+        "udp_disable_domain_unmapping": true,
+        "udp_connect": true
+      },
+      {
+        "protocol": [
+          "stun",
+          "dtls"
+        ],
+        "action": "reject"
+      },
+      {
+        "type": "logical",
+        "mode": "or",
+        "rules": [
+          {
+            "network": "udp",
+            "port": [
+              3478,
+              5349,
+              5350,
+              19302,
+              10000
+            ]
+          },
+          {
+            "domain_regex": "^stun\\..+"
+          },
+          {
+            "domain_keyword": [
+              "stun",
+              "turn",
+              "httpdns"
+            ]
+          },
+          {
+            "protocol": "stun"
+          }
+        ],
+        "action": "reject"
+      },
+      {
         "process_name": [
           "Weixin.exe",
           "WeChatAppEx.exe"
@@ -279,26 +326,6 @@
           "mmbiz.qlogo.cn"
         ],
         "outbound": "direct"
-      },
-      {
-        "inbound": [
-          "tun-in",
-          "mixed-in"
-        ],
-        "action": "sniff"
-      },
-      {
-        "type": "logical",
-        "mode": "or",
-        "rules": [
-          {
-            "port": 53
-          },
-          {
-            "protocol": "dns"
-          }
-        ],
-        "action": "hijack-dns"
       },
       {
         "rule_set": "geosite-category-ads-all",
@@ -354,48 +381,6 @@
           "geosite-cn"
         ],
         "outbound": "direct"
-      },
-      {
-        "protocol": [
-          "stun",
-          "dtls"
-        ],
-        "action": "reject"
-      },
-      {
-        "type": "logical",
-        "mode": "or",
-        "rules": [
-          {
-            "network": "udp",
-            "port": [
-              3478,
-              5349,
-              5350,
-              19302,
-              10000
-            ]
-          },
-          {
-            "domain_regex": "^stun\\..+"
-          },
-          {
-            "domain_keyword": [
-              "stun",
-              "turn",
-              "httpdns"
-            ]
-          },
-          {
-            "protocol": "stun"
-          }
-        ],
-        "action": "reject"
-      },
-      {
-        "action": "route-options",
-        "udp_disable_domain_unmapping": true,
-        "udp_connect": true
       },
       {
         "action": "resolve"
